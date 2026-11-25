@@ -18,6 +18,7 @@ export interface OpenProjectWorkPackage {
     id: number;
     subject: string;
     description?: { raw?: string };
+    lockVersion?: number;
     createdAt: string;
     updatedAt: string;
     _links: {
@@ -27,6 +28,12 @@ export interface OpenProjectWorkPackage {
         project?: HalLink;
         type?: HalLink;
     };
+}
+
+export interface OpenProjectStatus {
+    id: number;
+    name: string;
+    isClosed?: boolean;
 }
 
 export interface OpenProjectCollection<T> {

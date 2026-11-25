@@ -15,6 +15,7 @@ import type {
     OpenProjectActivity,
     OpenProjectCollection,
     OpenProjectProject,
+    OpenProjectStatus,
     OpenProjectWorkPackage,
 } from "../openproject/types.js";
 import { runTool } from "./helpers.js";
@@ -55,6 +56,31 @@ async function fetchWorkPackageCollection(
     return openProjectRequest<OpenProjectCollection<OpenProjectWorkPackage>>(
         `/api/v3/work_packages?${query}`
     );
+}
+
+async function resolveStatus(
+    status: number | string
+): Promise<OpenProjectStatus> {
+    const statuses = await openProjectRequest<
+        OpenProjectCollection<OpenProjectStatus>
+    >("/api/v3/statuses");
+    const all = statuses._embedded.elements;
+
+    const match =
+        typeof status === "number"
+            ? all.find((s) => s.id === status)
+            : all.find((s) => s.name.toLowerCase() === status.trim().toLowerCase());
+
+    if (!match) {
+        throw new OpenProjectApiError(
+            404,
+            "/api/v3/statuses",
+            `Status "${status}" not found. Available statuses: ${all
+                .map((s) => `${s.name} (${s.id})`)
+                .join(", ")}`
+        );
+    }
+    return match;
 }
 
 export function registerWorkPackageTools(server: McpServer) {
@@ -264,6 +290,74 @@ export function registerWorkPackageTools(server: McpServer) {
                     }
                     throw error;
                 }
+            })
+    );
+
+    server.registerTool(
+        "update_work_package_status",
+        {
+            description:
+                "Change the status of an OpenProject work package. The status can be given by name (case-insensitive, e.g. \"In progress\") or numeric ID. OpenProject may reject transitions its workflow does not allow for the work package's type and your role.",
+            inputSchema: z.object({
+                id: z.number().int().positive(),
+                status: z.union([z.number().int().positive(), z.string().min(1)]),
+            }),
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+        },
+        async ({ id, status }) =>
+            runTool(async () => {
+                const workPackage = await fetchWorkPackage(id);
+                const target = await resolveStatus(status);
+
+                let updated: OpenProjectWorkPackage;
+                try {
+                    updated = await openProjectRequest<OpenProjectWorkPackage>(
+                        `/api/v3/work_packages/${id}`,
+                        {
+                            method: "PATCH",
+                            body: JSON.stringify({
+                                lockVersion: workPackage.lockVersion,
+                                _links: {
+                                    status: { href: `/api/v3/statuses/${target.id}` },
+                                },
+                            }),
+                        }
+                    );
+                } catch (error) {
+                    if (error instanceof OpenProjectApiError) {
+                        if (error.status === 403) {
+                            throw new OpenProjectApiError(
+                                403,
+                                error.path,
+                                `Not permitted to change the status of work package ${id}`
+                            );
+                        }
+                        if (error.status === 409) {
+                            throw new OpenProjectApiError(
+                                409,
+                                error.path,
+                                `Work package ${id} was modified by someone else; retry`
+                            );
+                        }
+                        if (error.status === 422) {
+                            throw new OpenProjectApiError(
+                                422,
+                                error.path,
+                                `Cannot set work package ${id} to "${target.name}": ${error.message}`
+                            );
+                        }
+                    }
+                    throw error;
+                }
+
+                if (updated._links?.status?.href !== `/api/v3/statuses/${target.id}`) {
+                    throw new OpenProjectApiError(
+                        500,
+                        `/api/v3/work_packages/${id}`,
+                        `OpenProject accepted the update but work package ${id} is still "${updated._links?.status?.title ?? "unknown"}" instead of "${target.name}"`
+                    );
+                }
+                return toWorkPackageSummary(updated);
             })
     );
 
