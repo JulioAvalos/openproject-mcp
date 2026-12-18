@@ -16,6 +16,7 @@ import type {
     OpenProjectCollection,
     OpenProjectProject,
     OpenProjectStatus,
+    OpenProjectUser,
     OpenProjectWorkPackage,
 } from "../openproject/types.js";
 import { runTool } from "./helpers.js";
@@ -83,6 +84,48 @@ async function resolveStatus(
     return match;
 }
 
+/**
+ * Resolves an author given as a user ID, "me", or a (partial) name/login/email
+ * to the value OpenProject's `author` filter expects.
+ */
+async function resolveAuthorFilterValue(author: number | string): Promise<string> {
+    if (typeof author === "number") {
+        return String(author);
+    }
+
+    const term = author.trim();
+    if (term.toLowerCase() === "me") {
+        return "me";
+    }
+    if (/^\d+$/.test(term)) {
+        return term;
+    }
+
+    const path = `/api/v3/principals?${buildFiltersQuery([
+        { type: { operator: "=", values: ["User"] } },
+        { any_name_attribute: { operator: "~", values: [term] } },
+    ])}&pageSize=20`;
+    const result = await openProjectRequest<OpenProjectCollection<OpenProjectUser>>(path);
+    const users = result._embedded.elements;
+
+    const exact = users.filter((u) => u.name.toLowerCase() === term.toLowerCase());
+    const candidates = exact.length > 0 ? exact : users;
+
+    if (candidates.length === 0) {
+        throw new OpenProjectApiError(404, path, `No user matching "${term}" was found`);
+    }
+    if (candidates.length > 1) {
+        throw new OpenProjectApiError(
+            400,
+            path,
+            `"${term}" matches several users; use a more specific name or a user ID: ${candidates
+                .map((u) => `${u.name} (${u.id})`)
+                .join(", ")}`
+        );
+    }
+    return String(candidates[0].id);
+}
+
 export function registerWorkPackageTools(server: McpServer) {
     server.registerTool(
         "get_work_package",
@@ -126,21 +169,42 @@ export function registerWorkPackageTools(server: McpServer) {
     server.registerTool(
         "search_work_packages",
         {
-            description: "Search work packages by subject text, optionally scoped to a project",
+            description:
+                "Search work packages by subject text and/or by who created them (author), optionally scoped to a project. At least one of query or author is required. Author can be a user ID, \"me\", or a name/login/email (partial matches allowed if unambiguous).",
             inputSchema: z.object({
-                query: z.string().min(1),
+                query: z.string().min(1).optional(),
+                author: z
+                    .union([z.number().int().positive(), z.string().min(1)])
+                    .optional(),
                 projectId: z.number().int().positive().optional(),
                 openOnly: z.boolean().default(false),
                 limit: z.number().int().min(1).max(100).default(20),
             }),
             annotations: { readOnlyHint: true },
         },
-        async ({ query, projectId, openOnly, limit }) =>
+        async ({ query, author, projectId, openOnly, limit }) =>
             runTool(async () => {
+                if (!query && author === undefined) {
+                    throw new Error("Provide at least one of query or author");
+                }
+
                 const filters: Record<
                     string,
                     { operator: string; values: string[] }
-                >[] = [{ subject: { operator: "~", values: [query] } }];
+                >[] = [];
+
+                if (query) {
+                    filters.push({ subject: { operator: "~", values: [query] } });
+                }
+
+                if (author !== undefined) {
+                    filters.push({
+                        author: {
+                            operator: "=",
+                            values: [await resolveAuthorFilterValue(author)],
+                        },
+                    });
+                }
 
                 if (projectId) {
                     filters.push({

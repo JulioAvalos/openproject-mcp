@@ -25,6 +25,7 @@ export interface OpenProjectWorkPackage {
         status?: HalLink;
         priority?: HalLink;
         assignee?: HalLink;
+        author?: HalLink;
         project?: HalLink;
         type?: HalLink;
     };
@@ -51,6 +52,7 @@ export interface WorkPackageSummary {
     status?: string;
     priority?: string;
     assignee?: string;
+    author?: string;
     project?: string;
     type?: string;
     createdAt: string;

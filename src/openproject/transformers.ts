@@ -17,6 +17,7 @@ export function toWorkPackageSummary(
         status: workPackage._links?.status?.title,
         priority: workPackage._links?.priority?.title,
         assignee: workPackage._links?.assignee?.title,
+        author: workPackage._links?.author?.title,
         project: workPackage._links?.project?.title,
         type: workPackage._links?.type?.title,
         createdAt: workPackage.createdAt,
